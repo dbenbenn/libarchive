@@ -259,10 +259,12 @@ client_seek_proxy(struct archive_read_filter *f, int64_t offset, int whence)
 	    f->data, offset, whence);
 }
 
+/*
+ * Call the client's close callback for every data object.
+ */
 static int
-client_close_proxy(struct archive_read_filter *f)
+client_close(struct archive_read *a)
 {
-	struct archive_read *a = f->archive;
 	int r = ARCHIVE_OK, r2;
 	unsigned int i;
 
@@ -276,6 +278,12 @@ client_close_proxy(struct archive_read_filter *f)
 			r = r2;
 	}
 	return (r);
+}
+
+static int
+client_close_proxy(struct archive_read_filter *f)
+{
+	return (client_close(f->archive));
 }
 
 int
@@ -470,8 +478,21 @@ archive_read_open1(struct archive *_a)
 
 	a->archive.state = ARCHIVE_STATE_OPEN;
 
+	/* Open data source. */
+	if (a->client.opener != NULL) {
+		e = (a->client.opener)(&a->archive, a->client.dataset[0].data);
+		if (e != ARCHIVE_OK) {
+			/* If the open failed, call the closer to clean up. */
+			client_close(a);
+			a->archive.state = ARCHIVE_STATE_FATAL;
+			return (e);
+		}
+	}
+
 	f = calloc(1, sizeof(*f));
 	if (f == NULL) {
+		/* No filter owns the client data yet, so close it here. */
+		client_close(a);
 		a->archive.state = ARCHIVE_STATE_FATAL;
 		return (ARCHIVE_FATAL);
 	}
@@ -484,18 +505,6 @@ archive_read_open1(struct archive *_a)
 	f->code = ARCHIVE_FILTER_NONE;
 	f->can_skip = a->client.skipper != NULL;
 	f->can_seek = a->client.seeker != NULL;
-
-	/* Open data source. */
-	if (a->client.opener != NULL) {
-		e = (a->client.opener)(&a->archive, a->client.dataset[0].data);
-		if (e != ARCHIVE_OK) {
-			/* If the open failed, call the closer to clean up. */
-			client_close_proxy(f);
-			free(f);
-			a->archive.state = ARCHIVE_STATE_FATAL;
-			return (e);
-		}
-	}
 
 	a->client.dataset[0].begin_position = 0;
 	if (!a->filter || !a->bypass_filter_bidding)
